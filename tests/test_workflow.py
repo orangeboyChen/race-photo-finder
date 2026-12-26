@@ -190,6 +190,24 @@ def test_analysis_version_rebuilds_reusable_input(project, monkeypatch):
     finish(project)
     assert state()["phase"] == "choose"
     assert state()["bib"] == "6042"
+    assert "Analysis updated" in state()["notice"]
+
+
+def test_analysis_version_preserves_draft_folder(project, monkeypatch, tmp_path):
+    _, call, _ = access(project)
+    album = tmp_path / "alternate"
+    album.mkdir()
+    assert call("draft", root=str(album), bib="").status_code == 200
+    monkeypatch.setattr(workflow, "ANALYSIS_VERSION", workflow.ANALYSIS_VERSION + 1)
+    project = restart(project)
+    finish(project)
+    _, call, state = access(project)
+    assert state()["phase"] == "setup"
+    assert state()["root"] == str(album)
+    assert state()["default_root"] == str(project.default_root)
+    assert call("clear").status_code == 200
+    finish(project)
+    assert state()["root"] == str(project.default_root)
 
 
 def test_http_controls_and_symlink_swap(project, tmp_path):

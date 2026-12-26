@@ -264,7 +264,7 @@ class Workspace:
             db.executemany(
                 "INSERT INTO photo(name, signature) VALUES (?, ?)", sorted(entries.items())
             )
-            notices = []
+            notices = [session["notice"]] if session["notice"] else []
             if missing:
                 notices.append(
                     f"{missing} previously indexed photos moved, changed or disappeared."
@@ -505,6 +505,7 @@ class Workspace:
             return {
                 "phase": phase,
                 "root": session["root"],
+                "default_root": str(self.default_root),
                 "bib": session["bib"],
                 "notice": session["notice"],
                 "counts": dict(counts),

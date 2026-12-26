@@ -61,6 +61,7 @@ async function action(name, body, button) {
   try {
     await post(name, body);
     if (name === "refresh") stamp = null;
+    if (name === "clear") state = undefined;
     await reload();
   } catch (error) {
     problem(error.message);
@@ -71,6 +72,7 @@ async function action(name, body, button) {
 
 function draft() {
   clearTimeout(draftTimer);
+  updateClear();
   const current = {root: el("root").value, bib: el("bib").value};
   drafts = drafts.then(() => post("draft", current)).catch((error) => problem(error.message));
 }
@@ -182,11 +184,17 @@ const titles = {
   paused: ["Scan paused", "Check the message below, then retry or clear the search."],
 };
 
+function updateClear() {
+  if (!state) return;
+  el("clear").hidden = ["clear", "reconfigure"].includes(state.phase) ||
+    (state.phase === "setup" && !el("bib").value && el("root").value === state.default_root);
+}
+
 function render() {
   const {phase, bib, root, notice, counts, errors, results, options, total_candidates: total} = state;
   el("setup").hidden = phase !== "setup";
   el("workflow").hidden = phase === "setup";
-  el("clear").hidden = ["clear", "reconfigure"].includes(phase) || (phase === "setup" && !bib);
+  updateClear();
   el("back").hidden = phase !== "pick" && phase !== "review";
   el("refresh").hidden = phase === "setup" || working.has(phase);
   el("filters").hidden = phase !== "review";
@@ -260,7 +268,7 @@ el("browse").addEventListener("click", async () => {
 });
 for (const input of [el("root"), el("bib")]) {
   input.addEventListener("input", () => {
-    el("clear").hidden = false;
+    updateClear();
     clearTimeout(draftTimer);
     draftTimer = setTimeout(draft, 120);
   });
