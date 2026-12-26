@@ -23,6 +23,7 @@ class SyntheticAnalyzer:
     def __init__(self):
         self.photos = {}
         self.bib_calls = []
+        self.face_calls = []
 
     def bib(self, preview, bib):
         name = self.photos[preview.stem]
@@ -40,6 +41,7 @@ class SyntheticAnalyzer:
         return []
 
     def best(self, preview, reference):
+        self.face_calls.append(self.photos[preview.stem])
         return (0.8 if reference == [2] else 0.6, BOX)
 
 
@@ -153,6 +155,8 @@ def test_draft_restart_multiface_checkpoint_download_review_clear(project):
     assert state()["phase"] == "setup"
     assert state()["bib"] == ""
     assert not list(project.previews.iterdir())
+    with project.database() as db:
+        assert db.execute("SELECT count(*) FROM photo_content").fetchone()[0] == 0
     assert path.is_file()
     assert client.get(f"/photo/{runner['id']}/original", base_url=ORIGIN).status_code == 404
 
@@ -173,11 +177,93 @@ def test_refresh_move_preserves_reference_then_invalidates_missing_reference(pro
     finish(project)
     match = next(p for p in state()["results"] if p["reference"])
     assert match["name"] == moved.name
+    prior = moved.read_bytes()
     moved.unlink()
     assert call("refresh").status_code == 200
     finish(project)
     assert state()["phase"] == "choose"
     assert "reference photo moved or changed" in state()["notice"]
+    moved.write_bytes(prior)
+    prior_bib_calls = project.analyzer.bib_calls.copy()
+    prior_face_calls = project.analyzer.face_calls.copy()
+    assert call("refresh").status_code == 200
+    finish(project)
+    assert state()["phase"] == "review"
+    assert any(photo["reference"] and photo["name"] == moved.name for photo in state()["results"])
+    assert project.analyzer.bib_calls == prior_bib_calls
+    assert project.analyzer.face_calls == prior_face_calls
+
+
+def test_reconciliation_keeps_review_and_reuses_results_by_file_contents(project):
+    _, call, state = access(project)
+    start(project)
+    finish(project)
+    candidates = {photo["name"]: photo for photo in state()["results"]}
+    assert call("choose", id=candidates["solo.png"]["id"]).status_code == 200
+    finish(project)
+    candidates = {photo["name"]: photo for photo in state()["results"]}
+    assert call("review", id=candidates["runner.png"]["id"], review="confirmed").status_code == 200
+    assert call("review", id=candidates["group.png"]["id"], review="rejected").status_code == 200
+    previous_score = candidates["runner.png"]["score"]
+    photos = project.default_root
+    moved = photos / "moved"
+    moved.mkdir()
+    for filename in ("runner.png", "group.png", "identical.png"):
+        (photos / filename).rename(moved / filename)
+    replacement = photos / "runner.png"
+    Image.new("RGB", (150, 140), (170, 62, 23)).save(replacement)
+    digest = hashlib.sha256(replacement.read_bytes()).hexdigest()
+    project.analyzer.photos[digest] = "replacement"
+    bib_calls = project.analyzer.bib_calls.copy()
+    face_calls = project.analyzer.face_calls.copy()
+
+    assert call("refresh").status_code == 200
+    assert project.step()
+    project = restart(project)
+    _, _, state = access(project)
+    assert state()["phase"] == "bib"
+    finish(project)
+    candidates = {photo["name"]: photo for photo in state()["results"]}
+    assert candidates["moved/runner.png"]["review"] == "confirmed"
+    assert candidates["moved/runner.png"]["score"] == previous_score
+    assert candidates["moved/group.png"]["review"] == "rejected"
+    assert "moved/identical.png" not in candidates
+    assert candidates["runner.png"]["review"] is None
+    assert project.analyzer.bib_calls == bib_calls + ["replacement"]
+    assert project.analyzer.face_calls == face_calls + ["replacement"]
+
+
+def test_schema_upgrade_preserves_existing_review(project):
+    _, call, state = access(project)
+    start(project)
+    finish(project)
+    solo = next(photo for photo in state()["results"] if photo["name"] == "solo.png")
+    assert call("choose", id=solo["id"]).status_code == 200
+    finish(project)
+    runner = next(photo for photo in state()["results"] if photo["name"] == "runner.png")
+    assert call("review", id=runner["id"], review="confirmed").status_code == 200
+
+    # Recreate the original path-bound schema with a completed review.
+    with project.database(write=True) as db:
+        for column, kind in (
+            ("bib", "TEXT"),
+            ("score", "REAL"),
+            ("face", "TEXT"),
+            ("review", "TEXT"),
+        ):
+            db.execute(f"ALTER TABLE photo ADD COLUMN {column} {kind}")
+            db.execute(
+                f"UPDATE photo SET {column}=(SELECT {column} FROM photo_content "
+                "WHERE photo_content.digest=photo.digest)"
+            )
+        db.execute("DROP TABLE photo_content")
+        db.execute("PRAGMA user_version = 1")
+    project = restart(project)
+    _, _, state = access(project)
+    assert state()["phase"] == "review"
+    result = next(photo for photo in state()["results"] if photo["name"] == "runner.png")
+    assert result["review"] == "confirmed"
+    assert result["score"] == runner["score"]
 
 
 def test_analysis_version_rebuilds_reusable_input(project, monkeypatch):

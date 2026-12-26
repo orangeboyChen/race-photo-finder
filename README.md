@@ -51,11 +51,12 @@ Use **Refresh folder / retry** to pick up changes or retry failed files. Use
   dependencies and two checksum-verified model files. Scanning and review can
   run offline. Use the app with photo collections you have permission to
   process, since comparing faces uses biometric information.
-- If originals move or change, the next refresh updates the inventory and
-  rescans changed files. The selected reference survives a rename when its
-  bytes are unchanged and it still appears within the selected folder. An
-  unavailable reference prompts for a new choice. A change to the analysis
-  version rebuilds cached detections and asks for a new reference.
+- After originals move or change, refresh the folder. Byte-identical moves
+  retain completed analysis and review decisions, even for the selected
+  reference. A same-name replacement with different bytes gets a new scan.
+  If the reference disappears, restore it and refresh or choose a different
+  bib photo. A change to the analysis version rebuilds cached detections and
+  asks for a new reference.
 
 ## Analysis and limitations
 

@@ -18,6 +18,10 @@ ANALYSIS_VERSION = 1
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp"}
 BUSY = {"inventory", "bib", "inspect", "faces", "clear", "reconfigure"}
 MIN_SIMILARITY = 0.36
+PHOTO_JOIN = "photo LEFT JOIN photo_content USING (digest)"
+PHOTO_FIELDS = (
+    "photo.*, photo_content.bib, photo_content.score, photo_content.face, photo_content.review"
+)
 
 
 class Invalid(ValueError):
@@ -35,20 +39,42 @@ class Workspace:
         self.stop = threading.Event()
         with self.database(write=True) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, 1}:
+            if version not in {0, 1, 2}:
                 raise RuntimeError("This database requires a newer Race Photo Finder.")
             if version == 0:
                 db.execute("CREATE TABLE session (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT)")
                 db.execute(
                     """CREATE TABLE photo (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, signature TEXT,
-                    digest TEXT, bib TEXT, bib_done INTEGER DEFAULT 0, bib_error TEXT,
-                    face_done INTEGER DEFAULT 0, face_error TEXT, score REAL, face TEXT, review TEXT
+                    digest TEXT, bib_done INTEGER DEFAULT 0, bib_error TEXT,
+                    face_done INTEGER DEFAULT 0, face_error TEXT
                     )"""
                 )
                 db.execute("CREATE INDEX content ON photo(digest)")
                 db.execute("INSERT INTO session VALUES (1, ?)", (json.dumps(self.fresh()),))
-                db.execute("PRAGMA user_version = 1")
+            if version < 2:
+                db.execute(
+                    """CREATE TABLE photo_content (
+                    digest TEXT PRIMARY KEY, bib_ready INTEGER DEFAULT 0, bib TEXT,
+                    face_ready INTEGER DEFAULT 0, score REAL, face TEXT, review TEXT
+                    )"""
+                )
+                if version == 1:
+                    db.execute(
+                        """INSERT INTO photo_content
+                        (digest, bib_ready, bib, face_ready, score, face, review)
+                        SELECT digest,
+                            max(bib_done=1 AND bib_error IS NULL),
+                            max(CASE WHEN bib_done=1 AND bib_error IS NULL THEN bib END),
+                            max(face_done=1 AND face_error IS NULL),
+                            max(CASE WHEN face_done=1 AND face_error IS NULL THEN score END),
+                            max(CASE WHEN face_done=1 AND face_error IS NULL THEN face END),
+                            max(review)
+                        FROM photo WHERE digest IS NOT NULL GROUP BY digest"""
+                    )
+                    for column in ("bib", "score", "face", "review"):
+                        db.execute(f"ALTER TABLE photo DROP COLUMN {column}")
+                db.execute("PRAGMA user_version = 2")
             session = self.session(db)
             if session["version"] != ANALYSIS_VERSION and session["phase"] != "clear":
                 self.save(db, session, phase="reconfigure", resume=session["phase"])
@@ -172,7 +198,11 @@ class Workspace:
                 review = body.get("review")
                 if review not in {None, "confirmed", "rejected"}:
                     raise Invalid("Choose Confirm, Reject or Undo.")
-                db.execute("UPDATE photo SET review=? WHERE digest=?", (review, photo["digest"]))
+                if not photo["digest"]:
+                    raise Invalid("This photo needs a successful scan before review.")
+                db.execute(
+                    "UPDATE photo_content SET review=? WHERE digest=?", (review, photo["digest"])
+                )
             else:
                 raise Invalid("This action is unavailable at the current step.")
         self.wakeup.set()
@@ -180,15 +210,16 @@ class Workspace:
     @staticmethod
     def lookup(db, photo_id):
         if type(photo_id) is int:
-            photo = db.execute("SELECT * FROM photo WHERE id=?", (photo_id,)).fetchone()
+            photo = db.execute(
+                f"SELECT {PHOTO_FIELDS} FROM {PHOTO_JOIN} WHERE id=?", (photo_id,)
+            ).fetchone()
             if photo:
                 return photo
         raise Invalid("This photo is no longer in the scan. Refresh the folder.")
 
     def select_face(self, db, session, photo, face):
-        db.execute(
-            "UPDATE photo SET face_done=0, face_error=NULL, score=NULL, face=NULL, review=NULL"
-        )
+        db.execute("UPDATE photo SET face_done=0, face_error=NULL")
+        db.execute("UPDATE photo_content SET face_ready=0, score=NULL, face=NULL, review=NULL")
         selection = {"id": photo["id"], "digest": photo["digest"], "box": face["box"]}
         self.save(
             db,
@@ -279,8 +310,7 @@ class Workspace:
             digest, preview = self.prepare(session, photo)
             with self.database() as db:
                 cached = db.execute(
-                    "SELECT bib FROM photo WHERE digest=? AND bib_done=1 AND bib_error IS NULL "
-                    "LIMIT 1",
+                    "SELECT bib FROM photo_content WHERE digest=? AND bib_ready=1",
                     (digest,),
                 ).fetchone()
             if cached:
@@ -292,13 +322,16 @@ class Workspace:
             error = photo_error(exc)
         with self.database(write=True) as db:
             if self.guard(db, session):
-                review = db.execute(
-                    "SELECT review FROM photo WHERE digest=? AND review IS NOT NULL LIMIT 1",
-                    (digest,),
-                ).fetchone()
+                if digest is not None:
+                    db.execute(
+                        """INSERT INTO photo_content(digest, bib_ready, bib) VALUES (?, ?, ?)
+                        ON CONFLICT(digest) DO UPDATE SET bib_ready=excluded.bib_ready, bib=excluded.bib
+                        WHERE excluded.bib_ready=1 AND photo_content.bib_ready=0""",
+                        (digest, int(error is None), hit),
+                    )
                 db.execute(
-                    "UPDATE photo SET digest=?, bib=?, bib_done=1, bib_error=?, review=? WHERE id=?",
-                    (digest, hit, error, review["review"] if review else None, photo["id"]),
+                    "UPDATE photo SET digest=?, bib_done=1, bib_error=? WHERE id=?",
+                    (digest, error, photo["id"]),
                 )
 
     def end_bib(self, db, session):
@@ -311,9 +344,8 @@ class Workspace:
             if row:
                 self.save(db, session, phase="faces", selection={**selection, "id": row["id"]})
                 return
-            db.execute("UPDATE photo SET face_done=0, score=NULL, face=NULL, review=NULL")
-            message = "Your reference photo moved or changed. Choose a new bib photo."
-            self.save(db, session, phase="choose", selection=None, reference=None, notice=message)
+            message = "Your reference photo moved or changed. Restore it or choose a new bib photo."
+            self.save(db, session, phase="choose", notice=message)
         else:
             self.save(db, session, phase="choose")
 
@@ -343,8 +375,7 @@ class Workspace:
                 raise OSError("Original or preview is unavailable.")
             with self.database() as db:
                 cached = db.execute(
-                    "SELECT score, face FROM photo WHERE digest=? AND face_done=1 "
-                    "AND face_error IS NULL LIMIT 1",
+                    "SELECT score, face FROM photo_content WHERE digest=? AND face_ready=1",
                     (photo["digest"],),
                 ).fetchone()
             if cached:
@@ -357,9 +388,15 @@ class Workspace:
             error = photo_error(exc)
         with self.database(write=True) as db:
             if self.guard(db, session):
+                if error is None:
+                    db.execute(
+                        """UPDATE photo_content SET face_ready=1, score=?, face=?
+                        WHERE digest=? AND face_ready=0""",
+                        (score, box, photo["digest"]),
+                    )
                 db.execute(
-                    "UPDATE photo SET face_done=1, face_error=?, score=?, face=? WHERE id=?",
-                    (error, score, box, photo["id"]),
+                    "UPDATE photo SET face_done=1, face_error=? WHERE id=?",
+                    (error, photo["id"]),
                 )
 
     def clear(self, session):
@@ -370,6 +407,7 @@ class Workspace:
         with self.database(write=True) as db:
             if self.guard(db, session):
                 db.execute("DELETE FROM photo")
+                db.execute("DELETE FROM photo_content")
                 params = self.fresh()
                 if session["phase"] == "reconfigure":
                     params.update(
@@ -448,11 +486,11 @@ class Workspace:
             session = self.session(db)
             phase = session["phase"]
             counts = db.execute(
-                """SELECT count(*) total, coalesce(sum(bib_done),0) bib_done,
+                f"""SELECT count(*) total, coalesce(sum(bib_done),0) bib_done,
                 coalesce(sum(face_done),0) face_done, count(bib_error) bib_failed,
                 count(face_error) face_failed,
                 count(CASE WHEN face_done=1 AND score IS NULL AND face_error IS NULL THEN 1 END)
-                no_face FROM photo"""
+                no_face FROM {PHOTO_JOIN}"""
             ).fetchone()
             errors = db.execute(
                 "SELECT name, bib_error, face_error FROM photo "
@@ -486,9 +524,9 @@ class Workspace:
                     "rejected": "review='rejected'",
                 }[review_filter if phase == "review" else "all"]
                 candidates = (
-                    "WITH ranked AS (SELECT *, ROW_NUMBER() OVER "
+                    f"WITH ranked AS (SELECT {PHOTO_FIELDS}, ROW_NUMBER() OVER "
                     f"(PARTITION BY digest ORDER BY (id=?) DESC, {order}) AS duplicate "
-                    f"FROM photo WHERE {available} AND {filter_sql}) "
+                    f"FROM {PHOTO_JOIN} WHERE {available} AND {filter_sql}) "
                     "SELECT * FROM ranked WHERE duplicate=1"
                 )
                 threshold = -1.0 if show_low else MIN_SIMILARITY
