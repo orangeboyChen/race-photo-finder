@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Race Photo Finder</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="content header-row">
+      <h1>Race Photo Finder</h1>
+      <button type="button" class="quiet" id="clear" hidden>Clear search</button>
+    </div>
+  </header>
+  <main class="content">
+    <p class="alert" id="connection" role="alert" hidden></p>
+    <form id="setup" class="panel" hidden>
+      <h2>Find your bib number</h2>
+      <p>Add your originals to <code>photos/</code> or choose a different folder on this Mac.</p>
+      <label for="root">Photos folder</label>
+      <div class="folder-row">
+        <input id="root" name="root" spellcheck="false" autocomplete="off" required>
+        <button type="button" class="secondary" id="browse">Choose folder</button>
+      </div>
+      <div class="form-end">
+        <div>
+          <label for="bib">Bib number</label>
+          <input id="bib" name="bib" placeholder="e.g. 0124" inputmode="numeric"
+                 pattern="[0-9]{1,10}" maxlength="10" autocomplete="off" required>
+        </div>
+        <button type="submit" id="scan">Scan for bib</button>
+      </div>
+    </form>
+    <section id="workflow" hidden>
+      <div class="section-heading">
+        <div>
+          <p id="context" class="context"></p>
+          <h2 id="step"></h2>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary" id="back" hidden>Back to bib photos</button>
+          <button type="button" class="secondary" id="refresh" hidden>Refresh folder / retry</button>
+        </div>
+      </div>
+      <p id="guidance"></p>
+      <div id="scan-progress" hidden>
+        <progress id="progress" aria-label="Scan progress"></progress>
+        <p id="progress-label" role="status"></p>
+      </div>
+      <p class="alert" id="notice" role="status" hidden></p>
+      <details id="failures" hidden>
+        <summary id="failure-summary"></summary>
+        <ul id="failure-list"></ul>
+      </details>
+      <div id="filters" class="filters" hidden>
+        <label class="inline">Review status
+          <select id="review-filter">
+            <option value="all">All candidates</option>
+            <option value="unreviewed">Unreviewed</option>
+            <option value="confirmed">Confirmed</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </label>
+        <label class="inline"><input id="low" type="checkbox"> Include low similarity</label>
+      </div>
+    </section>
+    <div id="results" class="results"></div>
+    <p id="empty" hidden></p>
+    <button type="button" class="secondary" id="more" hidden>Show more photos</button>
+  </main>
+  <dialog id="confirm-clear">
+    <h2>Clear this search?</h2>
+    <p>This removes review decisions, scan progress and previews. Your original photos stay in place.</p>
+    <form method="dialog" class="actions">
+      <button value="cancel" class="secondary" autofocus>Cancel</button>
+      <button value="clear" class="destructive">Clear search</button>
+    </form>
+  </dialog>
+</body>
+</html>
