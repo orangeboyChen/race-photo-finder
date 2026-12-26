@@ -1,0 +1,36 @@
+# Local source files and generated results
+/photos/
+/results/
+/.race-photo-finder/
+models/
+previews/
+.race-photo-finder-state
+service.lock
+vision-ocr
+vision-ocr.new
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.heif
+*.webp
+*.tif
+*.tiff
+*.gif
+*.onnx
+*.db
+*.sqlite*
+*.zip
+*.jsonl
+*.csv
+
+# Local environments and configuration
+.venv/
+.uv-cache/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.build/
+.DS_Store
+.env
+.env.*
