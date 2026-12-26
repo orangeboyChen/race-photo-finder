@@ -1,26 +1,98 @@
-"use strict";
+type Box = [x: number, y: number, width: number, height: number];
+type Review = "confirmed" | "rejected";
+type Phase =
+  | "setup" | "inventory" | "bib" | "choose" | "inspect" | "pick"
+  | "faces" | "review" | "clear" | "reconfigure" | "paused";
 
-const el = (id) => document.getElementById(id);
-const working = new Set(["inventory", "bib", "inspect", "faces", "clear", "reconfigure"]);
-let state;
+interface Photo {
+  id: number;
+  name: string;
+  bib: {text: string; confidence: number; exact: boolean; box: Box} | null;
+  face: Box | null;
+  score: number | null;
+  reference: boolean;
+  review: Review | null;
+}
+
+interface ScanState {
+  phase: Phase;
+  root: string;
+  default_root: string;
+  bib: string;
+  notice: string;
+  counts: {
+    total: number;
+    bib_done: number;
+    face_done: number;
+    bib_failed: number;
+    face_failed: number;
+    no_face: number;
+  };
+  options: Box[];
+  results: Photo[];
+  total_candidates: number;
+  errors: {name: string; bib_error: string | null; face_error: string | null}[];
+}
+
+interface Actions {
+  start: {root: string; bib: string};
+  draft: {root: string; bib: string};
+  choose: {id: number};
+  face: {index: number};
+  review: {id: number; review: Review | null};
+  folder: undefined;
+  refresh: undefined;
+  clear: undefined;
+  back: undefined;
+}
+
+type ButtonAction = (button: HTMLButtonElement) => void | Promise<void>;
+
+function el(id: string): HTMLElement;
+function el<T extends HTMLElement>(id: string, type: {new(): T}): T;
+function el(id: string, type = HTMLElement): HTMLElement {
+  const element = document.getElementById(id);
+  if (!(element instanceof type)) throw new Error("Missing or invalid page element: " + id);
+  return element;
+}
+
+const rootInput = el("root", HTMLInputElement);
+const bibInput = el("bib", HTMLInputElement);
+const includeLow = el("low", HTMLInputElement);
+const reviewFilter = el("review-filter", HTMLSelectElement);
+const clearButton = el("clear", HTMLButtonElement);
+const clearDialog = el("confirm-clear", HTMLDialogElement);
+const working = new Set<Phase>(["inventory", "bib", "inspect", "faces", "clear", "reconfigure"]);
+
+let state: ScanState | undefined;
 let limit = 48;
-let poll;
-let stamp;
-let drafts = Promise.resolve();
-let draftTimer;
+let poll: number | undefined;
+let stamp: string | null = null;
+let drafts: Promise<unknown> = Promise.resolve();
+let draftTimer: number | undefined;
 
-async function post(action, data = {}) {
+async function post<K extends keyof Actions>(
+  action: K, data: Actions[K],
+): Promise<K extends "folder" ? {folder: string | null} : {ok: true}> {
   const response = await fetch("/api/" + action, {
     method: "POST",
     headers: {"Content-Type": "application/json", "X-Race-Photo-Finder": "1"},
-    body: JSON.stringify(data),
+    body: JSON.stringify(data ?? {}),
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "The action failed.");
-  return result;
+  if (!response.ok) {
+    const result: unknown = await response.json().catch(() => null);
+    const message = result && typeof result === "object" && "error" in result
+      && typeof result.error === "string" ? result.error : "The action failed.";
+    throw new Error(message);
+  }
+  return response.json();
 }
 
-function problem(message) {
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "The action failed.";
+}
+
+function problem(message: string) {
   el("connection").textContent = message;
   el("connection").hidden = !message;
 }
@@ -28,23 +100,23 @@ function problem(message) {
 async function reload() {
   clearTimeout(poll);
   const url = new URL("/api/state", location.origin);
-  url.searchParams.set("limit", limit);
-  if (el("low").checked) url.searchParams.set("low", "1");
-  url.searchParams.set("review", el("review-filter").value);
+  url.searchParams.set("limit", String(limit));
+  if (includeLow.checked) url.searchParams.set("low", "1");
+  url.searchParams.set("review", reviewFilter.value);
   try {
     const response = await fetch(url);
     if (!response.ok) throw new Error();
-    const updated = await response.json();
+    const updated: ScanState = await response.json();
     const phaseChanged = state?.phase !== updated.phase;
     state = updated;
     if (phaseChanged && state.phase === "setup") {
-      el("root").value = state.root;
-      el("bib").value = state.bib;
-      el("low").checked = false;
-      el("review-filter").value = "all";
+      rootInput.value = state.root;
+      bibInput.value = state.bib;
+      includeLow.checked = false;
+      reviewFilter.value = "all";
       limit = 48;
     }
-    render();
+    render(updated);
     if (working.has(state.phase)) poll = setTimeout(reload, 650);
   } catch {
     problem("Connection lost. Trying again. Saved work will resume when the service restarts.");
@@ -55,8 +127,10 @@ async function reload() {
   }
 }
 
-async function action(name, body, button) {
-  if (button) button.disabled = true;
+async function action<K extends Exclude<keyof Actions, "folder">>(
+  name: K, body: Actions[K], button: HTMLButtonElement,
+) {
+  button.disabled = true;
   problem("");
   try {
     await post(name, body);
@@ -64,48 +138,50 @@ async function action(name, body, button) {
     if (name === "clear") state = undefined;
     await reload();
   } catch (error) {
-    problem(error.message);
+    problem(errorMessage(error));
   } finally {
-    if (button) button.disabled = false;
+    button.disabled = false;
   }
 }
 
 function draft() {
   clearTimeout(draftTimer);
   updateClear();
-  const current = {root: el("root").value, bib: el("bib").value};
-  drafts = drafts.then(() => post("draft", current)).catch((error) => problem(error.message));
+  const current = {root: rootInput.value, bib: bibInput.value};
+  drafts = drafts.then(() => post("draft", current)).catch((error) => problem(errorMessage(error)));
 }
 
-function node(tag, text, className) {
+function node<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", className = "") {
   const result = document.createElement(tag);
   if (text) result.textContent = text;
   if (className) result.className = className;
   return result;
 }
 
-function control(text, callback, className = "secondary") {
+function control(text: string, callback: ButtonAction, className = "secondary") {
   const button = node("button", text, className);
   button.type = "button";
   button.addEventListener("click", () => callback(button));
   return button;
 }
 
-function mark(bounds, kind, title, choose) {
+function mark(bounds: Box, kind: "bib" | "face", title: string, choose?: ButtonAction) {
   const box = choose ? control("", choose, "box " + kind) : node("span", "", "box " + kind);
-  const [x, y, width, height] = bounds.map((value) => value * 100);
-  Object.assign(box.style, {left: x + "%", top: y + "%", width: width + "%", height: height + "%"});
-  if (y < 9) box.classList.add("on-top");
+  const [x, y, width, height] = bounds;
+  Object.assign(box.style, {
+    left: `${x * 100}%`, top: `${y * 100}%`, width: `${width * 100}%`, height: `${height * 100}%`,
+  });
+  if (y < 0.09) box.classList.add("on-top");
   box.append(node("span", title));
   if (choose) box.setAttribute("aria-label", "Choose " + title.toLowerCase());
   return box;
 }
 
-function article(photo) {
+function article(photo: Photo, {phase, options}: ScanState) {
   const card = node("article");
   const url = "/photo/" + photo.id;
-  const frame = node(state.phase === "pick" ? "div" : "a", "", "frame");
-  if (frame.tagName === "A") {
+  const frame = node(phase === "pick" ? "div" : "a", "", "frame");
+  if (frame instanceof HTMLAnchorElement) {
     frame.href = url + "/original";
     frame.target = "_blank";
     frame.rel = "noopener";
@@ -136,8 +212,8 @@ function article(photo) {
   if (photo.review) tags.append(node("span", photo.review === "confirmed" ? "Confirmed" : "Rejected", "tag"));
   if (tags.children.length) info.append(tags);
 
-  if (state.phase === "pick") {
-    state.options.forEach((box, index) => {
+  if (phase === "pick") {
+    options.forEach((box, index) => {
       frame.append(mark(box, "face", "Face " + (index + 1), (button) => action("face", {index}, button)));
     });
   }
@@ -154,12 +230,12 @@ function article(photo) {
   links.append(original, download);
   info.append(links);
 
-  if (state.phase === "choose") {
+  if (phase === "choose") {
     info.append(control("Use this bib photo", (button) => action("choose", {id: photo.id}, button), ""));
   }
-  if (state.phase === "review") {
+  if (phase === "review") {
     const review = node("div", "", "actions");
-    const decide = (value) => (button) => action("review", {id: photo.id, review: value}, button);
+    const decide = (value: Review | null): ButtonAction => (button) => action("review", {id: photo.id, review: value}, button);
     if (photo.review) {
       review.append(control("Undo review", decide(null)));
     } else {
@@ -171,7 +247,7 @@ function article(photo) {
   return card;
 }
 
-const titles = {
+const titles: Record<Exclude<Phase, "setup">, [string, string]> = {
   inventory: ["Finding photos", "Checking the selected folder for originals."],
   bib: ["Scanning bib numbers", "Yellow boxes show where Vision read the bib number."],
   choose: ["Choose a bib photo", "Check the yellow box and choose a photo that shows the runner’s face."],
@@ -186,12 +262,12 @@ const titles = {
 
 function updateClear() {
   if (!state) return;
-  el("clear").hidden = ["clear", "reconfigure"].includes(state.phase) ||
-    (state.phase === "setup" && !el("bib").value && el("root").value === state.default_root);
+  clearButton.hidden = ["clear", "reconfigure"].includes(state.phase) ||
+    (state.phase === "setup" && !bibInput.value && rootInput.value === state.default_root);
 }
 
-function render() {
-  const {phase, bib, root, notice, counts, errors, results, options, total_candidates: total} = state;
+function render(snapshot: ScanState) {
+  const {phase, bib, root, notice, counts, errors, results, options, total_candidates: total} = snapshot;
   el("setup").hidden = phase !== "setup";
   el("workflow").hidden = phase === "setup";
   updateClear();
@@ -208,7 +284,7 @@ function render() {
   el("notice").textContent = notice;
   el("scan-progress").hidden = !["inventory", "bib", "faces"].includes(phase);
   if (!el("scan-progress").hidden) {
-    const progress = el("progress");
+    const progress = el("progress", HTMLProgressElement);
     if (phase === "inventory") {
       progress.removeAttribute("value");
       el("progress-label").textContent = "";
@@ -229,7 +305,7 @@ function render() {
   const signature = JSON.stringify([phase, results, options]);
   if (signature !== stamp) {
     el("results").classList.toggle("picking", phase === "pick");
-    el("results").replaceChildren(...results.map(article));
+    el("results").replaceChildren(...results.map((photo) => article(photo, snapshot)));
     stamp = signature;
   }
   el("empty").hidden = !["choose", "review"].includes(phase) || !!total;
@@ -248,25 +324,25 @@ el("setup").addEventListener("submit", async (event) => {
   event.preventDefault();
   clearTimeout(draftTimer);
   await drafts;
-  await action("start", {root: el("root").value, bib: el("bib").value}, el("scan"));
+  await action("start", {root: rootInput.value, bib: bibInput.value}, el("scan", HTMLButtonElement));
 });
 el("browse").addEventListener("click", async () => {
-  const button = el("browse");
+  const button = el("browse", HTMLButtonElement);
   button.disabled = true;
   problem("");
   try {
-    const {folder} = await post("folder");
+    const {folder} = await post("folder", undefined);
     if (folder) {
-      el("root").value = folder;
+      rootInput.value = folder;
       draft();
     }
   } catch (error) {
-    problem(error.message);
+    problem(errorMessage(error));
   } finally {
     button.disabled = false;
   }
 });
-for (const input of [el("root"), el("bib")]) {
+for (const input of [rootInput, bibInput]) {
   input.addEventListener("input", () => {
     updateClear();
     clearTimeout(draftTimer);
@@ -274,23 +350,25 @@ for (const input of [el("root"), el("bib")]) {
   });
   input.addEventListener("change", draft);
 }
-el("refresh").addEventListener("click", () => action("refresh", {}, el("refresh")));
-el("back").addEventListener("click", () => action("back", {}, el("back")));
-el("clear").addEventListener("click", () => {
-  el("confirm-clear").returnValue = "";
-  el("confirm-clear").showModal();
+const refresh = el("refresh", HTMLButtonElement);
+refresh.addEventListener("click", () => action("refresh", undefined, refresh));
+const back = el("back", HTMLButtonElement);
+back.addEventListener("click", () => action("back", undefined, back));
+clearButton.addEventListener("click", () => {
+  clearDialog.returnValue = "";
+  clearDialog.showModal();
 });
-el("confirm-clear").addEventListener("close", async (event) => {
-  if (event.target.returnValue !== "clear") return;
+clearDialog.addEventListener("close", async () => {
+  if (clearDialog.returnValue !== "clear") return;
   clearTimeout(draftTimer);
   await drafts;
-  await action("clear", {}, el("clear"));
+  await action("clear", undefined, clearButton);
 });
 el("more").addEventListener("click", () => {
   limit += 48;
   void reload();
 });
-for (const input of [el("review-filter"), el("low")]) input.addEventListener("change", () => {
+for (const input of [reviewFilter, includeLow]) input.addEventListener("change", () => {
   limit = 48;
   void reload();
 });

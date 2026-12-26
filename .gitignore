@@ -25,6 +25,8 @@ vision-ocr.new
 *.csv
 
 # Local environments and configuration
+/node_modules/
+/web/dist/
 .venv/
 .uv-cache/
 __pycache__/

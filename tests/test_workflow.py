@@ -296,6 +296,21 @@ def test_analysis_version_preserves_draft_folder(project, monkeypatch, tmp_path)
     assert state()["root"] == str(project.default_root)
 
 
+def test_entrypoint_serves_only_the_built_browser_assets(project):
+    client, _, _ = access(project)
+    with client.get("/", base_url=ORIGIN) as page:
+        assert b'src="/assets/app.js"' in page.data
+        assert b'href="/assets/style.css"' in page.data
+    with client.get("/assets/app.js", base_url=ORIGIN) as script:
+        assert script.status_code == 200
+        assert "javascript" in script.mimetype
+    with client.get("/assets/style.css", base_url=ORIGIN) as style:
+        assert style.status_code == 200
+        assert style.mimetype == "text/css"
+    assert client.get("/assets/app.ts", base_url=ORIGIN).status_code == 404
+    assert client.get("/assets/style.scss", base_url=ORIGIN).status_code == 404
+
+
 def test_http_controls_and_symlink_swap(project, tmp_path):
     client, call, state = access(project)
     assert client.get("/api/state", base_url="http://example.test").status_code == 403

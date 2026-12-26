@@ -15,9 +15,12 @@ from waitress import serve
 from analysis_engine import SOURCE, Analyzer, model_paths, open_original
 from workspace import Invalid, Workspace
 
+WEB = SOURCE / "web"
+WEB_DIST = WEB / "dist"
+WEB_ASSETS = {"app.js", "style.css"}
+
 
 def create_app(workspace, port):
-    web = SOURCE / "web"
     app = Flask(__name__, static_folder=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     picker_lock = threading.Lock()
@@ -54,13 +57,13 @@ def create_app(workspace, port):
 
     @app.get("/")
     def index():
-        return send_from_directory(web, "index.html")
+        return send_from_directory(WEB, "index.html")
 
     @app.get("/assets/<name>")
     def assets(name):
-        if name not in {"style.css", "app.js"}:
+        if name not in WEB_ASSETS:
             abort(404)
-        return send_from_directory(web, name)
+        return send_from_directory(WEB_DIST, name)
 
     @app.get("/api/state")
     def state():
@@ -140,6 +143,12 @@ def main():
         parser.exit(1, "Race Photo Finder requires macOS with Apple Vision and Xcode tools.\n")
     if not 1024 <= args.port <= 65535:
         parser.error("port must be between 1024 and 65535")
+    if not args.install_models and any(not (WEB_DIST / name).is_file() for name in WEB_ASSETS):
+        parser.exit(
+            1,
+            "Build the browser assets from the checkout with "
+            "`bun install --frozen-lockfile` and `bun run build`.\n",
+        )
 
     os.umask(0o077)
     state = args.state_dir.resolve()

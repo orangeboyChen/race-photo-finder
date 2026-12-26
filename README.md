@@ -6,13 +6,17 @@ face, then review a combined gallery of bib and face candidates in your browser.
 ## Run locally
 
 You need macOS 14 or later, Apple Silicon, Xcode Command Line Tools (`xcode-select --install`),
-and [uv](https://docs.astral.sh/uv/getting-started/installation/). The project pins
-Python 3.13 and uses a project-local virtual environment.
+[uv](https://docs.astral.sh/uv/getting-started/installation/), and [Bun](https://bun.sh/docs/installation).
+The project pins Python 3.13 and uses a project-local virtual environment.
+Bun bundles the TypeScript and uses Dart Sass to compile SCSS. The local
+Python service serves the built files from the same browser address.
 
 From the checkout:
 
 ```sh
 mkdir -p photos
+bun install --frozen-lockfile
+bun run build
 uv sync --locked --no-dev
 uv run --locked --no-dev finder.py --install-models
 uv run --locked --no-dev --offline finder.py
@@ -47,7 +51,7 @@ Use **Refresh folder / retry** to pick up changes or retry failed files. Use
   `--state-dir`. **Clear search** clears the database records and previews.
   It keeps the downloaded public models and leaves the source folder alone.
 - The service listens on IPv4 loopback. Folder selection, processing, preview
-  and downloads stay on the Mac. The explicit setup commands download Python
+  and downloads stay on the Mac. The explicit setup commands download
   dependencies and two checksum-verified model files. Scanning and review can
   run offline. Use the app with photo collections you have permission to
   process, since comparing faces uses biometric information.
@@ -86,8 +90,10 @@ Use **Refresh folder / retry** to pick up changes or retry failed files. Use
 
 ## Development
 
-Use `uv sync --locked`, then `uv run ruff check .`,
-`uv run ruff format --check .`, `node --check web/app.js` and `uv run pytest`.
+Use `bun install --frozen-lockfile` and `uv sync --locked` to install the locked
+dependencies. Run `bun run typecheck` and `bun run build` before testing.
+Rerun the build after changing `web/app.ts` or `web/style.scss`. Run
+`uv run ruff check .`, `uv run ruff format --check .` and `uv run pytest`.
 The suite creates its own synthetic inputs and exercises Apple Vision on Mac
 runners. CI runs on pull requests and pushes to `main`. The manual source
 archive workflow packages the tracked tree as a workflow artifact.
